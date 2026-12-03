@@ -7,6 +7,7 @@ import platform
 import os
 import ssl
 import time
+from collections import OrderedDict
 from typing import Optional
 
 import websockets
@@ -58,6 +59,8 @@ OPEN_TIMEOUT = 30  # seconds
 # platform re-sent the same manifest on reconnect, and the bridge dropped every
 # few seconds forever.
 MAX_MESSAGE_SIZE = 64 * 1024 * 1024
+REPLY_KEEP_SECONDS = 600
+MAX_KEPT_REPLIES = 50
 
 
 def _describe_close(e: ConnectionClosed) -> str:
@@ -104,6 +107,8 @@ class ShellBridgeClient:
         self._update_lock = asyncio.Lock()
         self._failed_pack_versions: set = set()
         self._failed_agent_versions: set = set()
+        self._replies: "OrderedDict[str, tuple]" = OrderedDict()
+        self._unsent: set = set()
 
     @property
     def ws_url(self) -> str:
@@ -161,6 +166,7 @@ class ShellBridgeClient:
 
                     # Send identify
                     await self._send_identify()
+                    await self._flush_unsent()
 
                     # Run ping loop + message handler. Whichever finishes
                     # first (typically the message handler when the socket
@@ -236,7 +242,8 @@ class ShellBridgeClient:
                 "pack": pack.status(),
                 # Capabilities the platform can rely on for this daemon.
                 "features": ["bg_exec", "workspace_homes", "workspace_bg_push",
-                             "workspace_scan_exclude", "workspace_delete"],
+                             "workspace_scan_exclude", "workspace_delete",
+                             "reply_replay"],
             },
         }))
 
@@ -381,6 +388,17 @@ class ShellBridgeClient:
         command = msg.get("command")
         params = msg.get("params", {})
 
+        if request_id in self._replies:
+            payload = self._replies[request_id][0]
+            if payload is None:
+                logger.info(f"Skipping duplicate {command} (request_id={request_id}): still running")
+            else:
+                logger.info(f"Resending response for duplicate request_id={request_id}")
+                await self._deliver(request_id, payload)
+            return
+        if request_id:
+            self._remember(request_id, None)
+
         logger.info(f"Executing command: {command} (request_id={request_id}) params={params}")
         t0 = time.monotonic()
 
@@ -397,22 +415,55 @@ class ShellBridgeClient:
             f"stdout={len(result.get('stdout','') or '')}b stderr={len(result.get('stderr','') or '')}b"
         )
 
-        # Send response
+        payload = json.dumps({
+            "type": "response",
+            "request_id": request_id,
+            "data": result,
+        })
+        if request_id:
+            self._remember(request_id, payload)
+        await self._deliver(request_id, payload)
+
+    def _remember(self, request_id: str, payload: Optional[str]):
+        now = time.monotonic()
+        self._replies[request_id] = (payload, now)
+        self._replies.move_to_end(request_id)
+        for rid, (kept, at) in list(self._replies.items()):
+            if rid == request_id:
+                break
+            over = len(self._replies) > MAX_KEPT_REPLIES
+            expired = kept is not None and now - at > REPLY_KEEP_SECONDS
+            if over or expired:
+                del self._replies[rid]
+                self._unsent.discard(rid)
+
+    async def _deliver(self, request_id: Optional[str], payload: str):
         try:
-            payload = json.dumps({
-                "type": "response",
-                "request_id": request_id,
-                "data": result,
-            })
             if await self._send(payload):
+                self._unsent.discard(request_id)
                 logger.info(f"Response sent for {request_id} ({len(payload)}b)")
-            else:
-                logger.warning(f"Cannot send response for {request_id}: "
-                               "disconnected while it ran")
+                return
+            logger.warning(f"Cannot send response for {request_id}: "
+                           "disconnected while it ran; holding it for the next connection")
         except ConnectionClosed:
-            logger.warning(f"Cannot send response for {request_id}: connection closed")
+            logger.warning(f"Cannot send response for {request_id}: connection closed; "
+                           "holding it for the next connection")
         except Exception as e:
             logger.error(f"Failed to send response for {request_id}: {e}", exc_info=True)
+            return
+        if request_id in self._replies:
+            self._unsent.add(request_id)
+
+    async def _flush_unsent(self):
+        for rid in list(self._unsent):
+            payload = (self._replies.get(rid) or (None,))[0]
+            if payload is None:
+                self._unsent.discard(rid)
+                continue
+            if not await self._send(payload):
+                return
+            self._unsent.discard(rid)
+            logger.info(f"Delivered held response for {rid}")
 
     #: Commands that launch their own process off the event loop, so the
     #: execution lane must already be listening before they are dispatched.

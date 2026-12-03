@@ -220,3 +220,103 @@ async def test_large_manifest_is_received_and_close_reason_logged(caplog):
     assert "received=4000 'done'" in caplog.text
     assert "1009" not in caplog.text
     assert client_mod.MAX_MESSAGE_SIZE > 12_000_000
+
+
+class _FakeWs:
+    def __init__(self):
+        self.sent = []
+
+    async def send(self, payload):
+        self.sent.append(json.loads(payload))
+
+
+@pytest.mark.asyncio
+async def test_reply_finished_while_disconnected_is_sent_on_reconnect(monkeypatch):
+    c = _client()
+    c._ws = None
+
+    async def fake_dispatch(command, params):
+        return {"success": True, "stdout": "scan done"}
+
+    monkeypatch.setattr(c, "_dispatch_command", fake_dispatch)
+    await c._handle_command({"request_id": "r1", "command": "shell_execute"})
+
+    c._ws = _FakeWs()
+    await c._flush_unsent()
+
+    assert c._ws.sent == [{
+        "type": "response", "request_id": "r1",
+        "data": {"success": True, "stdout": "scan done"},
+    }]
+    await c._flush_unsent()
+    assert len(c._ws.sent) == 1
+
+
+@pytest.mark.asyncio
+async def test_duplicate_request_while_running_is_not_run_twice(monkeypatch):
+    c = _client()
+    c._ws = _FakeWs()
+    runs = []
+    release = asyncio.Event()
+
+    async def fake_dispatch(command, params):
+        runs.append(command)
+        await release.wait()
+        return {"success": True}
+
+    monkeypatch.setattr(c, "_dispatch_command", fake_dispatch)
+    first = asyncio.create_task(c._handle_command({"request_id": "r2", "command": "shell_execute"}))
+    await asyncio.sleep(0)
+    await c._handle_command({"request_id": "r2", "command": "shell_execute"})
+    release.set()
+    await first
+
+    assert runs == ["shell_execute"]
+    assert [m["request_id"] for m in c._ws.sent] == ["r2"]
+
+
+@pytest.mark.asyncio
+async def test_duplicate_request_after_finish_resends_reply(monkeypatch):
+    c = _client()
+    c._ws = _FakeWs()
+    runs = []
+
+    async def fake_dispatch(command, params):
+        runs.append(command)
+        return {"success": True, "stdout": "x"}
+
+    monkeypatch.setattr(c, "_dispatch_command", fake_dispatch)
+    await c._handle_command({"request_id": "r3", "command": "shell_execute"})
+    await c._handle_command({"request_id": "r3", "command": "shell_execute"})
+
+    assert runs == ["shell_execute"]
+    assert len(c._ws.sent) == 2
+    assert c._ws.sent[0] == c._ws.sent[1]
+
+
+def test_kept_replies_are_bounded(monkeypatch):
+    from strobes_shell_agent import client as client_mod
+
+    c = _client()
+    for i in range(client_mod.MAX_KEPT_REPLIES + 10):
+        c._remember(f"r{i}", "{}")
+    assert len(c._replies) == client_mod.MAX_KEPT_REPLIES
+    assert "r0" not in c._replies
+
+
+def test_running_command_is_not_dropped_by_age(monkeypatch):
+    from strobes_shell_agent import client as client_mod
+
+    c = _client()
+    c._remember("long", None)
+    monkeypatch.setattr(client_mod.time, "monotonic", lambda: 10**9)
+    c._remember("new", "{}")
+    assert "long" in c._replies
+
+
+@pytest.mark.asyncio
+async def test_identify_advertises_reply_replay():
+    c = _client()
+    c._ws = _FakeWs()
+    await c._send_identify()
+    assert "reply_replay" in c._ws.sent[0]["data"]["features"]
