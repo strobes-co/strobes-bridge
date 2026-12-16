@@ -7,6 +7,7 @@ import platform
 import os
 import ssl
 import time
+import uuid
 from collections import OrderedDict
 from typing import Optional
 
@@ -40,6 +41,8 @@ from strobes_shell_agent.pty_handler import (
     handle_pty_close,
     close_all as close_all_pty,
 )
+
+BOOT_ID = uuid.uuid4().hex
 
 logger = logging.getLogger(__name__)
 
@@ -239,6 +242,7 @@ class ShellBridgeClient:
                 "cwd": self.cwd,
                 "python": platform.python_version(),
                 "agent_version": AGENT_VERSION,
+                "boot_id": BOOT_ID,
                 "pack": pack.status(),
                 # Capabilities the platform can rely on for this daemon.
                 "features": ["bg_exec", "workspace_homes", "workspace_bg_push",

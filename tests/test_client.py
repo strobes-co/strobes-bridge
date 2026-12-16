@@ -7,7 +7,7 @@ import time
 import pytest
 import websockets
 
-from strobes_shell_agent.client import ShellBridgeClient
+from strobes_shell_agent.client import BOOT_ID, ShellBridgeClient
 
 
 def test_ws_url_https():
@@ -320,3 +320,13 @@ async def test_identify_advertises_reply_replay():
     c._ws = _FakeWs()
     await c._send_identify()
     assert "reply_replay" in c._ws.sent[0]["data"]["features"]
+
+
+@pytest.mark.asyncio
+async def test_identify_carries_this_process_boot_id():
+    c = _client()
+    c._ws = _FakeWs()
+    await c._send_identify()
+    await c._send_identify()
+    ids = {m["data"]["boot_id"] for m in c._ws.sent}
+    assert ids == {BOOT_ID}
