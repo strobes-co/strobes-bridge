@@ -10,7 +10,8 @@ host interpreter) so a green run proves the pack is self-contained. Checks:
   3. native C/Rust extensions actually load and *work*:
        curl_cffi, cryptography (Fernet round-trip), lxml, pillow, zstandard, reportlab PDF
   4. sys.prefix points inside the pack (no leak to a host interpreter)
-  5. CLI tools present, executable, version-runnable; sha256 matches tools.lock.json
+  5. CLI tools present, executable, version-runnable; sha256 matches tools.lock.json;
+     opengrep present and able to follow taint across files
   6. RELOCATABILITY: copy the pack to a fresh path and re-run (2)+(3) from there
 
 Usage:  python3 test_pack.py --pack out/macos-aarch64   [--skip-relocate]
@@ -152,6 +153,10 @@ def check_tools(pack: Path) -> bool:
     is_windows = manifest.get("os") == "windows"
     is_mac_arm = manifest.get("os") == "macos" and manifest.get("arch") == "aarch64"
     passed = True
+    # build_pack.py skips a tool whose download fails. The code-review agent cannot
+    # work around this one, so its absence fails the pack.
+    if "opengrep" not in lock:
+        bad("opengrep: not in the pack"); passed = False
     for name, meta in lock.items():
         # Git-cloned tools (Responder, enum4linux-ng) are python scripts under
         # share/<dir>/ reached through generated bin/ launchers. Their lock entry
@@ -202,6 +207,13 @@ def check_tools(pack: Path) -> bool:
             continue
         else:
             bad(f"{name} {meta['version']} (runs False)"); passed = False; continue
+        # opengrep: cross-file taint is the reason we ship our own build
+        if name == "opengrep":
+            s = subprocess.run([str(binp), "scan", "--help=plain"],
+                               capture_output=True, text=True, env=tool_env)
+            good = "--taint-interfile" in s.stdout
+            (ok if good else bad)("opengrep supports cross-file taint")
+            passed &= good
         # nmap: prove an unprivileged connect scan works with the pack's NMAPDIR. On
         # Windows raw ops need the Npcap driver (not shippable); connect scans may still
         # work — treat as informational there rather than failing the pack.

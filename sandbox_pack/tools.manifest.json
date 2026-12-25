@@ -382,16 +382,15 @@
     },
     {
       "//": "Static-analysis engine the code-review agent drives for taint queries.",
-      "//2": "Use the bare `opengrep_*` assets. `opengrep-core_*.tar.gz` is the OCaml",
-      "//3": "core, NOT the CLI -- shipping that would give a binary that cannot run",
-      "//4": "`opengrep scan --config`.",
+      "//2": "Strobes build of opengrep (LGPL-2.1): it follows taint ACROSS files, which",
+      "//3": "no stable upstream release does. The release named in `url` also holds the",
+      "//4": "matching source, as the licence requires -- keep the two together.",
       "name": "opengrep",
-      "version": "1.26.0",
+      "version": "1.30.0-strobes.4",
       "archive": "none",
       "binary": "opengrep",
-      "url": "https://github.com/opengrep/opengrep/releases/download/v{version}/opengrep_{os}_{arch}",
+      "url": "https://github.com/strobes-co/strobes-bridge/releases/download/opengrep-v{version}/opengrep_{os}_{arch}",
       "os_map": {
-        "linux": "manylinux",
         "macos": "osx"
       },
       "arch_map": {
@@ -407,21 +406,27 @@
     {
       "//": "macOS arm64 names the arch `arm64`, not `aarch64`, so it needs its own entry.",
       "name": "opengrep",
-      "version": "1.26.0",
+      "version": "1.30.0-strobes.4",
       "archive": "none",
       "binary": "opengrep",
-      "url": "https://github.com/opengrep/opengrep/releases/download/v{version}/opengrep_osx_arm64",
+      "url": "https://github.com/strobes-co/strobes-bridge/releases/download/opengrep-v{version}/opengrep_osx_arm64",
       "platforms": [
         "macos/aarch64"
       ]
     },
     {
-      "//": "Windows ships a .exe; x86_64 only (no arm64 build upstream).",
+      "//": "Windows x86_64: the exe needs the DLLs beside it, so its folder goes on PATH.",
       "name": "opengrep",
-      "version": "1.26.0",
-      "archive": "none",
-      "binary": "opengrep",
-      "url": "https://github.com/opengrep/opengrep/releases/download/v{version}/opengrep_windows_x86.exe",
+      "version": "1.30.0-strobes.4",
+      "archive": "zip",
+      "kind": "bundle",
+      "expose": "path",
+      "bundle_dir": "opengrep",
+      "binaries": [
+        "opengrep"
+      ],
+      "primary": "opengrep",
+      "url": "https://github.com/strobes-co/strobes-bridge/releases/download/opengrep-v{version}/opengrep_windows_x86.zip",
       "platforms": [
         "windows/x86_64"
       ]
